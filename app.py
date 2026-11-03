@@ -33,7 +33,7 @@ st.markdown(page_bg_img, unsafe_allow_html=True)
 # --- INITIALIZE AI CLIENT ---
 client = OpenAI(
     base_url="https://api.groq.com/openai/v1",
-    api_key=st.secrets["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"] 
+    api_key=st.secrets["GROQ_API_KEY"] 
 )
 
 # --- SESSION STATE FOR DYNAMIC DATA ---
