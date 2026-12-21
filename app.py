@@ -1,3 +1,4 @@
+import os
 import streamlit as st
 from openai import OpenAI
 
@@ -30,38 +31,89 @@ page_bg_img = """
 """
 st.markdown(page_bg_img, unsafe_allow_html=True)
 
-# --- INITIALIZE AI CLIENT ---
-client = OpenAI(
-    base_url="https://api.groq.com/openai/v1",
-    api_key=st.secrets["GROQ_API_KEY"] 
-)
+
+# --- SAFE API KEY RESOLUTION ---
+def clean_key(raw_key: str) -> str:
+    """Remove accidental whitespace and surrounding quotes from pasted keys."""
+    if not raw_key:
+        return ""
+    return str(raw_key).strip().strip('"').strip("'")
+
+
+def get_groq_api_key() -> str:
+    """
+    Priority:
+    1. Runtime sidebar override (st.session_state)
+    2. Streamlit Cloud secrets (GROQ_API_KEY)
+    3. Local environment variable (GROQ_API_KEY)
+    """
+    runtime_key = clean_key(st.session_state.get("runtime_groq_key", ""))
+    if runtime_key:
+        return runtime_key
+
+    try:
+        if "GROQ_API_KEY" in st.secrets:
+            return clean_key(st.secrets["GROQ_API_KEY"])
+    except Exception:
+        pass
+
+    return clean_key(os.environ.get("GROQ_API_KEY", ""))
+
+
+def validate_groq_key(key: str):
+    """Return (is_valid_format, issue_message)."""
+    if not key:
+        return False, "No API key found. Set GROQ_API_KEY in Streamlit Secrets or enter one in the sidebar."
+    if any(placeholder in key.lower() for placeholder in ["your_", "placeholder", "xxxx", "sk-proj", "replace_me"]):
+        return False, "The configured key looks like a placeholder or an OpenAI key, not a valid Groq key."
+    if key.startswith("sk-"):
+        return False, "You pasted an OpenAI key (sk-...) instead of a Groq key (gsk_...)."
+    if not key.startswith("gsk_"):
+        return False, "Groq API keys normally start with 'gsk_'. Please verify the key from console.groq.com."
+    return True, ""
+
+
+def get_client():
+    """Create an OpenAI-compatible client pointed at Groq."""
+    api_key = get_groq_api_key()
+    is_valid, issue = validate_groq_key(api_key)
+    if not is_valid:
+        return None, issue
+    client = OpenAI(
+        base_url="https://api.groq.com/openai/v1",
+        api_key=api_key,
+    )
+    return client, ""
+
 
 # --- SESSION STATE FOR DYNAMIC DATA ---
-# This keeps the user's tasks in memory even when they click buttons
-if 'tasks' not in st.session_state:
+if "tasks" not in st.session_state:
     st.session_state.tasks = [
         {"title": "Submit Electronics Assignment", "deadline": "Friday, 11:59 PM", "type": "Academic"},
-        {"title": "Pay Hostel Fee (₹5,000)", "deadline": "Saturday, 12:00 PM", "type": "Financial"}
+        {"title": "Pay Hostel Fee (₹5,000)", "deadline": "Saturday, 12:00 PM", "type": "Financial"},
     ]
 
-if 'new_email' not in st.session_state:
+if "new_email" not in st.session_state:
     st.session_state.new_email = "The Data Structures exam has been moved up to Thursday morning."
+
+if "runtime_groq_key" not in st.session_state:
+    st.session_state.runtime_groq_key = ""
 
 # --- SIDEBAR: USER INPUT ---
 with st.sidebar:
     st.header("⚙️ Setup Your Schedule")
-    
+
     # 1. Input for the triggering email
     st.subheader("📧 Incoming Alert")
     email_input = st.text_area("What just happened?", value=st.session_state.new_email)
-    
+
     # 2. Priority Mode
     st.subheader("🧠 Priority Mode")
     priority_mode = st.radio(
         "Who decides what's most important?",
-        ("Let AI Decide (Auto-Prioritize)", "I will decide (Human Override)")
+        ("Let AI Decide (Auto-Prioritize)", "I will decide (Human Override)"),
     )
-    
+
     # 3. Add Tasks
     st.subheader("📝 Add a Task")
     with st.form("task_form", clear_on_submit=True):
@@ -69,25 +121,51 @@ with st.sidebar:
         task_deadline = st.text_input("Deadline (e.g., Thursday 9 AM)")
         task_type = st.selectbox("Type", ["Academic", "Financial", "Personal"])
         submit_task = st.form_submit_button("➕ Add Task")
-        
+
         if submit_task and task_title and task_deadline:
-            st.session_state.tasks.append({
-                "title": task_title,
-                "deadline": task_deadline,
-                "type": task_type
-            })
+            st.session_state.tasks.append(
+                {
+                    "title": task_title,
+                    "deadline": task_deadline,
+                    "type": task_type,
+                }
+            )
             st.success("Task Added!")
 
     # Button to reset to default
     if st.button("🔄 Reset to Default Demo"):
         st.session_state.tasks = [
             {"title": "Submit Electronics Assignment", "deadline": "Friday, 11:59 PM", "type": "Academic"},
-            {"title": "Pay Hostel Fee (₹5,000)", "deadline": "Saturday, 12:00 PM", "type": "Financial"}
+            {"title": "Pay Hostel Fee (₹5,000)", "deadline": "Saturday, 12:00 PM", "type": "Financial"},
         ]
         st.session_state.new_email = "The Data Structures exam has been moved up to Thursday morning."
-        if 'ai_plan' in st.session_state:
-            del st.session_state['ai_plan']
+        if "ai_plan" in st.session_state:
+            del st.session_state["ai_plan"]
         st.rerun()
+
+    st.divider()
+
+    # 4. Emergency / Demo API Key Override
+    st.subheader("🔑 Groq API Key (Optional Override)")
+    st.caption(
+        "If Streamlit Secrets are not configured, paste a valid Groq key (starts with gsk_). "
+        "This is stored only for your current browser session."
+    )
+    manual_key = st.text_input(
+        "Paste Groq API Key here",
+        value=st.session_state.runtime_groq_key,
+        type="password",
+        placeholder="gsk_...",
+    )
+    if manual_key != st.session_state.runtime_groq_key:
+        st.session_state.runtime_groq_key = clean_key(manual_key)
+
+    active_key = get_groq_api_key()
+    key_ok, key_issue = validate_groq_key(active_key)
+    if key_ok:
+        st.success(f"Groq key detected: {active_key[:6]}...{active_key[-4:]}")
+    else:
+        st.warning(key_issue)
 
 
 # --- MAIN UI LAYOUT ---
@@ -101,7 +179,7 @@ col1, col2, col3 = st.columns(3)
 with col1:
     st.markdown("### 📬 Inbox")
     st.info(f"**From: University Admin**\n\n**Subject:** URGENT\n\n**Message:** {email_input}")
-    
+
 with col2:
     st.markdown("### 📅 Today's Calendar")
     st.write("🕒 10:00 AM - Data Structures Class")
@@ -110,7 +188,6 @@ with col2:
 
 with col3:
     st.markdown("### ⚠️ Critical Deadlines")
-    # Dynamically display the tasks from Session State
     for task in st.session_state.tasks:
         if task["type"] == "Financial":
             st.error(f"**{task['title']}**\nDue: {task['deadline']}")
@@ -125,7 +202,6 @@ st.divider()
 st.markdown("### 🤖 BEACON Conflict Resolver")
 st.write(f"A new alert arrived. **Mode:** {priority_mode}. Let's see how BEACON handles it.")
 
-# Dynamic Prompt based on User Inputs
 prompt = f"""
 You are BEACON, an AI life assistant for a B.Tech student.
 Here are the student's current tasks: {st.session_state.tasks}
@@ -141,58 +217,71 @@ If Mode is 'I will decide': The student is insisting on managing their own prior
 Keep your response under 150 words. Be direct.
 """
 
+GROQ_MODEL = "openai/gpt-oss-20b"  # You can change to "llama-3.3-70b-versatile" if needed
+
 if st.button("🚨 Run AI Conflict Analysis", type="primary"):
-    with st.spinner("BEACON is simulating your schedule..."):
-        try:
-            response = client.chat.completions.create(
-                model="openai/gpt-oss-20b", 
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.7
-            )
-            
-            ai_output = response.choices[0].message.content
-            st.success("### AI Recommendation:")
-            st.write(ai_output)
-            
-            st.session_state['ai_plan'] = ai_output
-            
-        except Exception as e:
-            st.error(f"Error connecting to AI: {e}")
+    client, issue = get_client()
+    if client is None:
+        st.error(f"Configuration issue: {issue}")
+    else:
+        with st.spinner("BEACON is simulating your schedule..."):
+            try:
+                response = client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.7,
+                )
+
+                ai_output = response.choices[0].message.content
+                st.success("### AI Recommendation:")
+                st.write(ai_output)
+                st.session_state["ai_plan"] = ai_output
+
+            except Exception as e:
+                st.error(f"Error connecting to AI: {e}")
+                st.info(
+                    "Tip: Go to console.groq.com/keys, create a new key starting with `gsk_`, "
+                    "paste it into the sidebar override (or Streamlit Cloud Secrets), and reboot the app."
+                )
 
 # --- THE CORRECTION LOOP ---
-if 'ai_plan' in st.session_state:
+if "ai_plan" in st.session_state:
     st.markdown("#### 👤 Human-in-the-Loop Decision")
     st.write("The AI proposed a plan. But do you agree with it?")
-    
+
     col_btn1, col_btn2, col_btn3 = st.columns(3)
-    
+
     with col_btn1:
         if st.button("✅ Accept Plan & Reschedule"):
             st.balloons()
             st.success("Schedule updated. AI learning from your preferences...")
-            
+
     with col_btn2:
         if st.button("❌ Reject: I must prioritize my Financial task"):
-            with st.spinner("AI is re-calculating based on your constraint..."):
-                correction_prompt = f"""
-                The AI previously proposed this plan: {st.session_state['ai_plan']}
-                However, the human REJECTED it and said: "I must prioritize my Financial task (or specific task) first, regardless of the alert."
-                Re-plan the schedule immediately to respect the human's constraint. Acknowledge the human's choice and show how the plan adapts.
-                """
-                
-                try:
-                    response = client.chat.completions.create(
-                        model="openai/gpt-oss-20b",
-                        messages=[{"role": "user", "content": correction_prompt}],
-                        temperature=0.7
-                    )
-                    st.warning("### AI Adjusted Plan (Based on Human Override):")
-                    st.write(response.choices[0].message.content)
-                except Exception as e:
-                    st.error(f"Error: {e}")
-                    
+            client, issue = get_client()
+            if client is None:
+                st.error(f"Configuration issue: {issue}")
+            else:
+                with st.spinner("AI is re-calculating based on your constraint..."):
+                    correction_prompt = f"""
+                    The AI previously proposed this plan: {st.session_state['ai_plan']}
+                    However, the human REJECTED it and said: "I must prioritize my Financial task (or specific task) first, regardless of the alert."
+                    Re-plan the schedule immediately to respect the human's constraint. Acknowledge the human's choice and show how the plan adapts.
+                    """
+
+                    try:
+                        response = client.chat.completions.create(
+                            model=GROQ_MODEL,
+                            messages=[{"role": "user", "content": correction_prompt}],
+                            temperature=0.7,
+                        )
+                        st.warning("### AI Adjusted Plan (Based on Human Override):")
+                        st.write(response.choices[0].message.content)
+                    except Exception as e:
+                        st.error(f"Error: {e}")
+
     with col_btn3:
         if st.button("🔄 Clear AI Output"):
-            if 'ai_plan' in st.session_state:
-                del st.session_state['ai_plan']
+            if "ai_plan" in st.session_state:
+                del st.session_state["ai_plan"]
             st.rerun()
